@@ -52,11 +52,14 @@ AUTH_DIR = HOME / ".cli-proxy-api"
 RETIRED_DIR = HOME / ".cli-proxy-api-retired"
 PORT = 8317
 
-# "lan" is the node's home LAN address: proof of death on the second path (ping), not a serving address.
+# "site": "home" nodes live on the home LAN and have a "lan" address (second path: ping and LAN door);
+# "remote" nodes do not. Rank home nodes above remote ones: only a node on the home LAN can prove the
+# primary is powered off, and a remote node cannot tell that from "home internet down", where the
+# primary's proxy keeps running and refreshes superseded tokens the moment its link returns.
 NODES = [
-    {"name": "dev-box", "ip": "100.111.125.36", "lan": "192.168.1.108"},
-    {"name": "studio-01", "ip": "100.104.231.93"},
-    {"name": "ally-x", "ip": "100.111.125.38", "lan": "192.168.1.113"},
+    {"name": "dev-box", "ip": "100.111.125.36", "site": "home", "lan": "192.168.1.108"},
+    {"name": "ally-x", "ip": "100.111.125.38", "site": "home", "lan": "192.168.1.113"},
+    {"name": "studio-01", "ip": "100.104.231.93", "site": "remote"},
 ]
 # The home router (by MAC, so another network's 192.168.1.1 does not count) and always-on home nodes.
 SITE = {
@@ -86,6 +89,10 @@ def nodes() -> list[dict]:
         return json.loads(NODES_FILE.read_text())
     except (OSError, ValueError):
         return NODES
+
+
+def on_site(node: dict) -> bool:
+    return node.get("site") == "home" and bool(node.get("lan"))
 
 
 def site() -> dict:
@@ -398,7 +405,7 @@ def node_clear(node: dict, status: str, ev: dict) -> tuple[bool, str]:
     if online:
         return False, f"{name} unreachable but online on the tailnet (path issue?)"
     lan = node.get("lan")
-    if ev["home"] and lan:
+    if ev["home"] and on_site(node):
         if ev["lan_alive"].get(lan):
             return False, f"{name} answers ping on the home LAN (alive, maybe isolated)"
         return True, f"{name} silent on Tailscale and the home LAN"
@@ -433,12 +440,14 @@ def hold_reason(above: list[dict], seen: list[str], states: list[str],
     return ""
 
 
-def evidence(above: list[dict], states: list[str], refused_for: dict[str, float]) -> dict:
-    """Second-path evidence, gathered only when every node above fails its health check."""
+def evidence(me: dict, above: list[dict], states: list[str], refused_for: dict[str, float]) -> dict:
+    """Second-path evidence, gathered only when every node above fails its health check.
+    "home" means this node is on the home LAN right now (a home node may roam; the router must answer)."""
     self_online, online = tailnet_online()
     cfg = site()
-    home = at_home(cfg)
-    lan_alive = {n["lan"]: ping(n["lan"]) for n, s in zip(above, states) if home and s == "unreachable" and n.get("lan")}
+    home = me.get("site") == "home" and at_home(cfg)
+    lan_alive = {n["lan"]: ping(n["lan"]) for n, s in zip(above, states)
+                 if home and s == "unreachable" and on_site(n)}
     witness_online = any(online.get(ip) for ip in cfg.get("witnesses", []))
     return {"self_online": self_online, "online": online, "home": home, "lan_alive": lan_alive,
             "witness_online": witness_online, "refused_for": refused_for}
@@ -505,7 +514,7 @@ def run() -> None:
                     pull(source, me)
                     last_pull = time.time()
             elif not state["active"]:
-                ok, reason = takeover_verdict(above, states, evidence(above, states, {k: now - v for k, v in refused_since.items()}),
+                ok, reason = takeover_verdict(above, states, evidence(me, above, states, {k: now - v for k, v in refused_since.items()}),
                                               CONFIG.exists(), batt)
                 clear_runs = clear_runs + 1 if ok else 0
                 if reason != last_reason:

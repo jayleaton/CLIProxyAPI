@@ -4,14 +4,27 @@ One primary CLIProxyAPI node owns OAuth refreshes. Standby nodes run the same pr
 with `auth-refresh-standby: true`, so clients can fail over instantly without re-login, and no
 standby ever rotates a refresh token that a higher node still uses.
 
-Nodes are ranked in `cpa_standby.py` (`NODES`), or in `~/.config/cli-proxy-api/standby-nodes.json`.
-`lan` is a node's home LAN address, used only as a second path to prove the node is down (ping):
+Nodes are ranked in `cpa_standby.py` (`NODES`), or in `~/.config/cli-proxy-api/standby-nodes.json`
+(use the same file, in the same order, on every node and client). `site` is `home` for a node on the
+home LAN, with its `lan` address (the second path: ping proof and LAN door), or `remote`:
 
 ```json
-[{"name": "dev-box", "ip": "100.111.125.36", "lan": "192.168.1.108"},
- {"name": "studio-01", "ip": "100.104.231.93"},
- {"name": "ally-x", "ip": "100.111.125.38", "lan": "192.168.1.113"}]
+[{"name": "dev-box", "ip": "100.111.125.36", "site": "home", "lan": "192.168.1.108"},
+ {"name": "ally-x", "ip": "100.111.125.38", "site": "home", "lan": "192.168.1.113"},
+ {"name": "studio-01", "ip": "100.104.231.93", "site": "remote"}]
 ```
+
+Rank `home` nodes above `remote` ones. Only a node on the home LAN can prove the primary is powered
+off; a remote node cannot tell that from "home internet down", where the primary's proxy keeps running
+and refreshes superseded tokens as soon as its link returns. A node without `site: home` and `lan` is
+never proven down by the LAN rule.
+
+When studio-01 moves onto the home LAN: give it a DHCP reservation, set its entry to
+`"site": "home", "lan": "<its address>"`, and copy the updated file to every node and client. Keep it
+below ally-x if you want the battery-backed ally-x to stay the first standby, or rank it above ally-x
+(studio-01 is wired and always on, so it is the steadier refresher; ally-x then mirrors from it).
+Either order is safe once both are `home`, since each proves the nodes above it down over the LAN.
+Allow its LAN door in its firewall (macOS: allow incoming connections for `python3`).
 
 The home site is described in `SITE`, or in `~/.config/cli-proxy-api/standby-site.json`: the home
 router (address and MAC, so a different network's `192.168.1.1` does not count as home) and always-on
@@ -36,8 +49,11 @@ only refreshes when it can prove that no node above it can be refreshing.
   above it is clear:
   - its proxy has refused connections for 5 minutes (host up, proxy not running, past any boot), or
   - it does not answer on Tailscale and the coordination server does not see it online, and either
-    this node is on the home LAN and the node's LAN address does not answer ping (power loss), or
-    this node is away from home and a home witness is online while the node is offline.
+    this node is on the home LAN (the router answers with its MAC) and the `home` node's LAN address
+    does not answer ping (power loss with the router powered), or this node is not on the home LAN
+    and a home witness is online while the node is offline.
+- With the router dark (no UPS) nothing proves the primary is down: no node is on the home LAN and
+  every witness is offline, so nobody takes over refreshes.
 - It never takes over when a node above answers ping on the home LAN, or when nothing proves it is
   down (for example home internet down while this node is on a phone tether): such a node may be
   alive without internet and would refresh superseded tokens when its link returns. Clients still get

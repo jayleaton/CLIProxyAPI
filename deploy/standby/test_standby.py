@@ -7,8 +7,9 @@ import unittest
 import cpa_failover as fo
 import cpa_standby as sb
 
-DEV = {"name": "dev-box", "ip": "100.0.0.1", "lan": "192.168.1.108"}
-STUDIO = {"name": "studio-01", "ip": "100.0.0.2"}
+DEV = {"name": "dev-box", "ip": "100.0.0.1", "site": "home", "lan": "192.168.1.108"}
+STUDIO = {"name": "studio-01", "ip": "100.0.0.2", "site": "remote"}
+STUDIO_HOME = {"name": "studio-01", "ip": "100.0.0.2", "site": "home", "lan": "192.168.1.120"}
 
 
 def ev(**kw):
@@ -81,6 +82,33 @@ class TakeoverVerdict(unittest.TestCase):
         self.assertFalse(verdict(["unreachable"], batt=(sb.BATTERY_LOW, True), **args)[0])
         self.assertTrue(verdict(["unreachable"], batt=(sb.BATTERY_LOW, False), **args)[0])
         self.assertTrue(verdict(["unreachable"], batt=(80, True), **args)[0])
+
+    def test_site_power_loss_router_without_power(self):
+        # (c) no router UPS: the router is dark, so this node is not "home" and every witness is offline.
+        ok, why = verdict(["unreachable"], self_online=False, home=False, witness_online=False)
+        self.assertFalse(ok, why)
+
+    def test_on_site_studio_uses_lan_evidence(self):
+        # studio-01 moved onto the home LAN: an observer at home proves it down by LAN, not witnesses.
+        dead = verdict(["unreachable"], above=(STUDIO_HOME,), online={STUDIO_HOME["ip"]: False}, home=True,
+                       lan_alive={STUDIO_HOME["lan"]: False}, witness_online=False)
+        alive = verdict(["unreachable"], above=(STUDIO_HOME,), online={STUDIO_HOME["ip"]: False}, home=True,
+                        lan_alive={STUDIO_HOME["lan"]: True}, witness_online=True)
+        self.assertTrue(dead[0], dead[1])
+        self.assertFalse(alive[0], alive[1])
+
+    def test_remote_node_ignores_lan_evidence(self):
+        ok, why = verdict(["unreachable"], above=(STUDIO,), online={STUDIO["ip"]: True}, home=True)
+        self.assertFalse(ok, why)
+        ok, why = verdict(["unreachable"], above=(STUDIO,), online={STUDIO["ip"]: False}, home=True,
+                          witness_online=False)
+        self.assertFalse(ok, why)
+
+    def test_home_without_site_attribute_is_not_lan_proven(self):
+        legacy = {"name": "dev-box", "ip": "100.0.0.1", "lan": "192.168.1.108"}
+        ok, why = verdict(["unreachable"], above=(legacy,), online={legacy["ip"]: False}, home=True,
+                          lan_alive={legacy["lan"]: False})
+        self.assertFalse(ok, why)
 
     def test_no_config(self):
         self.assertFalse(verdict(["unreachable"], has_config=False, home=True, lan_alive={DEV["lan"]: False})[0])
